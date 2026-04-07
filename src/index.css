@@ -1,13 +1,8 @@
 @import "tailwindcss";
 
 @theme inline {
-  --color-*: initial;
-  
-  /* Re-define core colors in hex/rgb so html2canvas can parse them */
-  --color-white: #ffffff;
-  --color-black: #000000;
-  --color-transparent: transparent;
-  --color-current: currentColor;
+  /* Override oklch defaults with hex for html2canvas compatibility */
+  /* Only override the colors we actually use — do NOT reset --color-*: initial */
   
   --color-slate-50: #f8fafc;
   --color-slate-100: #f1f5f9;
@@ -53,6 +48,22 @@
   --color-blue-600: #2563eb;
   
   --color-rose-400: #fb7185;
+  
+  --color-gray-50: #f9fafb;
+  --color-gray-100: #f3f4f6;
+  --color-gray-200: #e5e7eb;
+  --color-gray-300: #d1d5db;
+  --color-gray-400: #9ca3af;
+  --color-gray-500: #6b7280;
+  --color-gray-600: #4b5563;
+  --color-gray-700: #374151;
+  --color-gray-800: #1f2937;
+  --color-gray-900: #111827;
+}
+
+/* Force all inputs/textareas/selects to have visible dark text */
+input, textarea, select {
+  color: #0f172a !important;
 }
 
 /* Custom scrollbar styles */

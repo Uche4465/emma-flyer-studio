@@ -111,32 +111,39 @@ export default function EmmaFlyerTemplate() {
     let phraseIndex = 0;
     const interval = setInterval(() => { phraseIndex = (phraseIndex + 1) % loadingPhrases.length; setLoadingText(loadingPhrases[phraseIndex]); }, 1500);
     const apiKey = import.meta.env.VITE_GEMINI_API_KEY || '';
-    if (!apiKey) { clearInterval(interval); setAiError('Please set VITE_GEMINI_API_KEY in your .env file.'); setIsGenerating(false); return; }
+    if (!apiKey) { clearInterval(interval); setAiError('No API key found. Add VITE_GEMINI_API_KEY to your .env file, then restart the dev server.'); setIsGenerating(false); return; }
     let delay = 1000, success = false, responseText = "";
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 3; i++) {
       try {
-        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`, {
+        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ contents: [{ parts: [{ text: `Generate an award-winning marketing flyer copy for: ${aiPrompt}` }] }],
-            systemInstruction: { parts: [{ text: `You are an elite Chief Marketing Officer. Output valid JSON: {"tagline":"2-4 words","headline":"3-7 words, use \\n","highlightWord":"ONE word","subtext":"2-3 sentences","features":"comma-separated 3-4","ctaText":"2-4 words"}` }] },
-            generationConfig: { responseMimeType: "application/json", responseSchema: { type: "OBJECT", properties: { tagline:{type:"STRING"}, headline:{type:"STRING"}, highlightWord:{type:"STRING"}, subtext:{type:"STRING"}, features:{type:"STRING"}, ctaText:{type:"STRING"} } } }
-          })
+          body: JSON.stringify({ contents: [{ parts: [{ text: `You are an elite Chief Marketing Officer at a premium creative agency. Generate award-winning, high-converting marketing flyer copy for: ${aiPrompt}\n\nRespond ONLY with valid JSON in this exact format:\n{"tagline":"2-4 punchy words","headline":"3-7 powerful words, use line breaks with \\n between words for visual impact","highlightWord":"ONE standout word from headline","subtext":"2-3 compelling sentences that sell","features":"3-4 impressive stats or features, comma-separated","ctaText":"2-4 word call to action"}` }] }] })
         });
-        if (!response.ok) throw new Error("API Error");
+        if (!response.ok) {
+          const errBody = await response.text();
+          console.error('Gemini API Error:', response.status, errBody);
+          throw new Error(`API ${response.status}`);
+        }
         const data = await response.json();
         responseText = data.candidates?.[0]?.content?.parts?.[0]?.text;
         if (responseText) { success = true; break; }
-      } catch (err) { if (i < 4) { await new Promise(res => setTimeout(res, delay)); delay *= 2; } }
+      } catch (err) {
+        console.error(`AI attempt ${i+1} failed:`, err.message);
+        if (i < 2) { await new Promise(res => setTimeout(res, delay)); delay *= 2; }
+      }
     }
     clearInterval(interval); setLoadingText('Drafting Copy...');
     try {
       if (success && responseText) {
-        const p = JSON.parse(responseText);
+        // Clean up response — remove markdown code fences if present
+        let cleaned = responseText.trim();
+        if (cleaned.startsWith('```')) { cleaned = cleaned.replace(/^```json?\n?/, '').replace(/\n?```$/, ''); }
+        const p = JSON.parse(cleaned);
         if(p.tagline)setTagline(p.tagline); if(p.headline)setHeadline(p.headline); if(p.highlightWord)setHighlightWord(p.highlightWord);
         if(p.subtext)setSubtext(p.subtext); if(p.features)setFeatures(p.features); if(p.ctaText)setCtaText(p.ctaText);
         setNotification({ type: 'success', message: 'AI Copy generated successfully!' });
-      } else { setAiError("Failed to connect to AI."); }
-    } catch(err) { setAiError("AI got confused. Try again."); }
+      } else { setAiError('Could not reach AI. Check your API key and internet connection.'); }
+    } catch(err) { console.error('JSON parse error:', err, responseText); setAiError('AI response was malformed. Please try again.'); }
     finally { setIsGenerating(false); }
   };
 
@@ -169,25 +176,38 @@ export default function EmmaFlyerTemplate() {
     setTimeout(async () => {
       try {
         const element = document.getElementById('flyer-export-node');
-        const canvas = await html2canvas(element, { scale:3, useCORS:true, allowTaint:true, backgroundColor: theme==='dark'?'#0a0a0c':'#FCF5F0', logging:false });
+        if (!element) throw new Error('Export node not found');
+        const canvas = await html2canvas(element, {
+          scale: 3,
+          useCORS: true,
+          allowTaint: true,
+          backgroundColor: theme === 'dark' ? '#0a0a0c' : '#FCF5F0',
+          logging: false,
+          imageTimeout: 15000,
+          removeContainer: true
+        });
+        // Generate dataURL for preview modal
         const dataUrl = canvas.toDataURL('image/png');
+        if (!dataUrl || dataUrl === 'data:,') throw new Error('Canvas produced empty image');
         setExportedImage(dataUrl);
-        setNotification({type:'success',message:'Flyer generated successfully!'});
-        // Reliable blob-based download
-        canvas.toBlob((blob) => {
-          if (!blob) return;
-          const blobUrl = URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.href = blobUrl;
-          link.download = `Emma-Creatives-Premium-${Date.now()}.png`;
-          link.style.display = 'none';
-          document.body.appendChild(link);
-          link.click();
-          setTimeout(() => { document.body.removeChild(link); URL.revokeObjectURL(blobUrl); }, 1000);
-        }, 'image/png');
-      } catch(error) { console.error("Export Error:",error); setNotification({type:'error',message:'Failed to export.'}); }
-      finally { setIsExporting(false); }
-    }, 500);
+        setNotification({type:'success',message:'Flyer generated! Downloading...'});
+        // Download using dataURL directly (most reliable cross-browser)
+        const link = document.createElement('a');
+        link.href = dataUrl;
+        link.download = `Emma-Creatives-Flyer-${Date.now()}.png`;
+        link.style.cssText = 'position:fixed;left:-9999px;';
+        document.body.appendChild(link);
+        link.click();
+        requestAnimationFrame(() => {
+          document.body.removeChild(link);
+        });
+      } catch(error) {
+        console.error('Export Error:', error);
+        setNotification({type:'error',message:`Export failed: ${error.message}`});
+      } finally {
+        setIsExporting(false);
+      }
+    }, 600);
   };
 
   const getHeadlineColor = () => {
