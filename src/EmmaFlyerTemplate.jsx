@@ -107,42 +107,55 @@ export default function EmmaFlyerTemplate() {
   const generateCopy = async () => {
     if (!aiPrompt.trim()) return;
     setIsGenerating(true); setAiError('');
-    const loadingPhrases = ["Analyzing your brand...", "Writing persuasive hooks...", "Engineering mind-blowing copy...", "Polishing marketing text..."];
+    const loadingPhrases = ["Analyzing your brand...", "Writing persuasive hooks...", "Engineering mind-blowing copy...", "Polishing marketing text...", "Almost there..."];
     let phraseIndex = 0;
-    const interval = setInterval(() => { phraseIndex = (phraseIndex + 1) % loadingPhrases.length; setLoadingText(loadingPhrases[phraseIndex]); }, 1500);
+    const interval = setInterval(() => { phraseIndex = (phraseIndex + 1) % loadingPhrases.length; setLoadingText(loadingPhrases[phraseIndex]); }, 2000);
     const apiKey = import.meta.env.VITE_GEMINI_API_KEY || '';
     if (!apiKey) { clearInterval(interval); setAiError('No API key found. Add VITE_GEMINI_API_KEY to your .env file, then restart the dev server.'); setIsGenerating(false); return; }
-    let delay = 1000, success = false, responseText = "";
-    for (let i = 0; i < 3; i++) {
+    let delay = 2000, success = false, responseText = "", lastError = "";
+    for (let attempt = 0; attempt < 5; attempt++) {
       try {
+        setLoadingText(attempt > 0 ? `Retrying... (attempt ${attempt + 1}/5)` : loadingPhrases[0]);
         const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ contents: [{ parts: [{ text: `You are an elite Chief Marketing Officer at a premium creative agency. Generate award-winning, high-converting marketing flyer copy for: ${aiPrompt}\n\nRespond ONLY with valid JSON in this exact format:\n{"tagline":"2-4 punchy words","headline":"3-7 powerful words, use line breaks with \\n between words for visual impact","highlightWord":"ONE standout word from headline","subtext":"2-3 compelling sentences that sell","features":"3-4 impressive stats or features, comma-separated","ctaText":"2-4 word call to action"}` }] }] })
         });
+        if (response.status === 429) {
+          lastError = "Rate limited";
+          console.warn(`AI rate limited (attempt ${attempt + 1}), waiting ${delay/1000}s...`);
+          await new Promise(res => setTimeout(res, delay));
+          delay = Math.min(delay * 2, 15000);
+          continue;
+        }
+        if (response.status === 403 || response.status === 401) {
+          lastError = "Invalid API key or Gemini API not enabled for this project.";
+          break;
+        }
         if (!response.ok) {
-          const errBody = await response.text();
-          console.error('Gemini API Error:', response.status, errBody);
-          throw new Error(`API ${response.status}`);
+          lastError = `API error ${response.status}`;
+          throw new Error(lastError);
         }
         const data = await response.json();
         responseText = data.candidates?.[0]?.content?.parts?.[0]?.text;
         if (responseText) { success = true; break; }
       } catch (err) {
-        console.error(`AI attempt ${i+1} failed:`, err.message);
-        if (i < 2) { await new Promise(res => setTimeout(res, delay)); delay *= 2; }
+        console.error(`AI attempt ${attempt + 1} failed:`, err.message);
+        lastError = err.message;
+        if (attempt < 4) { await new Promise(res => setTimeout(res, delay)); delay = Math.min(delay * 2, 15000); }
       }
     }
     clearInterval(interval); setLoadingText('Drafting Copy...');
     try {
       if (success && responseText) {
-        // Clean up response — remove markdown code fences if present
         let cleaned = responseText.trim();
         if (cleaned.startsWith('```')) { cleaned = cleaned.replace(/^```json?\n?/, '').replace(/\n?```$/, ''); }
         const p = JSON.parse(cleaned);
         if(p.tagline)setTagline(p.tagline); if(p.headline)setHeadline(p.headline); if(p.highlightWord)setHighlightWord(p.highlightWord);
         if(p.subtext)setSubtext(p.subtext); if(p.features)setFeatures(p.features); if(p.ctaText)setCtaText(p.ctaText);
         setNotification({ type: 'success', message: 'AI Copy generated successfully!' });
-      } else { setAiError('Could not reach AI. Check your API key and internet connection.'); }
+      } else {
+        setAiError(lastError.includes('Rate') ? 'API rate limit reached. Please wait 30 seconds and try again.' : lastError.includes('Invalid') ? lastError : 'Could not reach AI. Check your API key and internet connection.');
+      }
     } catch(err) { console.error('JSON parse error:', err, responseText); setAiError('AI response was malformed. Please try again.'); }
     finally { setIsGenerating(false); }
   };
@@ -170,44 +183,89 @@ export default function EmmaFlyerTemplate() {
   };
   const handleCanvasClick = (e) => { if (e.target.id==='canvas-bg'||e.target.id==='flyer-export-node'||e.target.id.includes('v3-torn')) setSelectedElementId(null); };
 
+  // Helper: convert any oklch/oklab/color-mix CSS value to a standard rgb value
+  const sanitizeColorsForExport = (clonedDoc) => {
+    const allEls = clonedDoc.querySelectorAll('*');
+    const colorProps = ['color','background-color','border-color','border-top-color','border-right-color','border-bottom-color','border-left-color','outline-color','text-decoration-color','box-shadow','text-shadow'];
+    const canvas = document.createElement('canvas');
+    canvas.width = 1; canvas.height = 1;
+    const ctx = canvas.getContext('2d');
+    const resolveColor = (val) => {
+      if (!val || val === 'transparent' || val === 'inherit' || val === 'initial' || val === 'currentcolor') return val;
+      if (val.includes('oklch') || val.includes('oklab') || val.includes('color-mix') || val.includes('color(')) {
+        try { ctx.clearRect(0,0,1,1); ctx.fillStyle = val; ctx.fillRect(0,0,1,1); const d = ctx.getImageData(0,0,1,1).data; return `rgba(${d[0]},${d[1]},${d[2]},${(d[3]/255).toFixed(3)})`; } catch(e) { return val; }
+      }
+      return val;
+    };
+    allEls.forEach(el => {
+      const cs = clonedDoc.defaultView?.getComputedStyle(el);
+      if (!cs) return;
+      colorProps.forEach(prop => {
+        try {
+          const val = cs.getPropertyValue(prop);
+          if (val && (val.includes('oklch') || val.includes('oklab') || val.includes('color-mix') || val.includes('color('))) {
+            el.style.setProperty(prop, resolveColor(val), 'important');
+          }
+        } catch(e) {}
+      });
+      // Also handle background shorthand and gradients
+      try {
+        const bg = cs.getPropertyValue('background');
+        if (bg && (bg.includes('oklch') || bg.includes('oklab'))) {
+          el.style.setProperty('background', resolveColor(bg), 'important');
+        }
+      } catch(e) {}
+    });
+  };
+
   const handleExport = () => {
     setSelectedElementId(null); setIsExporting(true);
-    setNotification({type:'info',message:'Processing high-res image... Please wait.'});
+    setNotification({type:'info',message:'Rendering high-res flyer... Please wait.'});
     setTimeout(async () => {
       try {
         const element = document.getElementById('flyer-export-node');
         if (!element) throw new Error('Export node not found');
+        const bgColor = theme === 'dark' ? '#0a0a0c' : '#FCF5F0';
         const canvas = await html2canvas(element, {
           scale: 3,
           useCORS: true,
           allowTaint: true,
-          backgroundColor: theme === 'dark' ? '#0a0a0c' : '#FCF5F0',
-          logging: false,
+          backgroundColor: bgColor,
+          logging: true,
           imageTimeout: 15000,
-          removeContainer: true
+          onclone: (clonedDoc, clonedEl) => {
+            // Force background color on clone
+            clonedEl.style.backgroundColor = bgColor;
+            // Sanitize all oklch/oklab colors into rgb
+            sanitizeColorsForExport(clonedDoc);
+          }
         });
-        // Generate dataURL for preview modal
+        // Verify canvas has actual content
+        const w = canvas.width, h = canvas.height;
+        if (w === 0 || h === 0) throw new Error('Canvas has zero dimensions');
+        // Check if canvas has non-transparent pixels
+        const testCtx = canvas.getContext('2d');
+        const sample = testCtx.getImageData(Math.floor(w/2), Math.floor(h/2), 1, 1).data;
+        console.log('Export canvas size:', w, 'x', h, '| Center pixel RGBA:', sample[0], sample[1], sample[2], sample[3]);
         const dataUrl = canvas.toDataURL('image/png');
-        if (!dataUrl || dataUrl === 'data:,') throw new Error('Canvas produced empty image');
+        if (!dataUrl || dataUrl === 'data:,' || dataUrl.length < 1000) throw new Error('Canvas rendered but PNG is empty');
         setExportedImage(dataUrl);
-        setNotification({type:'success',message:'Flyer generated! Downloading...'});
-        // Download using dataURL directly (most reliable cross-browser)
+        setNotification({type:'success',message:'Flyer exported successfully!'});
+        // Auto-download
         const link = document.createElement('a');
         link.href = dataUrl;
         link.download = `Emma-Creatives-Flyer-${Date.now()}.png`;
         link.style.cssText = 'position:fixed;left:-9999px;';
         document.body.appendChild(link);
         link.click();
-        requestAnimationFrame(() => {
-          document.body.removeChild(link);
-        });
+        setTimeout(() => { try { document.body.removeChild(link); } catch(e){} }, 500);
       } catch(error) {
         console.error('Export Error:', error);
         setNotification({type:'error',message:`Export failed: ${error.message}`});
       } finally {
         setIsExporting(false);
       }
-    }, 600);
+    }, 800);
   };
 
   const getHeadlineColor = () => {
