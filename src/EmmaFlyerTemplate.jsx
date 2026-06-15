@@ -103,6 +103,14 @@ export default function EmmaFlyerTemplate() {
   const [notification, setNotification] = useState(null);
   const [exportedImage, setExportedImage] = useState(null);
 
+  // Background image positioning & zoom
+  const [bgTopX, setBgTopX] = useState(50);
+  const [bgTopY, setBgTopY] = useState(50);
+  const [bgTopZoom, setBgTopZoom] = useState(100);
+  const [bgBottomX, setBgBottomX] = useState(50);
+  const [bgBottomY, setBgBottomY] = useState(50);
+  const [bgBottomZoom, setBgBottomZoom] = useState(100);
+
   // --- UNDO / REDO HISTORY SYSTEM ---
   const MAX_HISTORY = 40;
   const getSnapshot = useCallback(() => ({
@@ -195,14 +203,6 @@ export default function EmmaFlyerTemplate() {
 
   // Drag end handler — push history after drag/resize completes
   const handleDragEnd = useCallback(() => { pushHistory(); }, [pushHistory]);
-
-  // Background image positioning & zoom
-  const [bgTopX, setBgTopX] = useState(50);
-  const [bgTopY, setBgTopY] = useState(50);
-  const [bgTopZoom, setBgTopZoom] = useState(100);
-  const [bgBottomX, setBgBottomX] = useState(50);
-  const [bgBottomY, setBgBottomY] = useState(50);
-  const [bgBottomZoom, setBgBottomZoom] = useState(100);
 
   useEffect(() => { if (notification) { const t = setTimeout(() => setNotification(null), 4000); return () => clearTimeout(t); } }, [notification]);
 
