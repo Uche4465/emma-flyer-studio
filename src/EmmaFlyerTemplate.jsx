@@ -1,5 +1,5 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Settings, Image as ImageIcon, Type, Layout, CheckCircle2, Moon, Sun, Sliders, Palette, Layers, Upload, Trash2, GripHorizontal, Globe, RefreshCw, MousePointer2, Sparkles, Loader2, Clock, Shield, Check, Download } from 'lucide-react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { Settings, Image as ImageIcon, Type, Layout, CheckCircle2, Moon, Sun, Sliders, Palette, Layers, Upload, Trash2, GripHorizontal, Globe, RefreshCw, MousePointer2, Sparkles, Loader2, Clock, Shield, Check, Download, Undo2, Redo2 } from 'lucide-react';
 import html2canvas from 'html2canvas-pro';
 
 // --- PREMIUM BRAND COLORS ---
@@ -14,9 +14,12 @@ const BRAND_COLORS = [
 ];
 
 // --- DRAGGABLE & RESIZABLE WRAPPER COMPONENT ---
-const DraggableItem = ({ id, x, y, scale = 1, baseZIndex = 20, isSelected, onSelect, onMove, onResize, children }) => {
+const DraggableItem = ({ id, x, y, scale = 1, baseZIndex = 20, isSelected, onSelect, onMove, onResize, onDragEnd, children }) => {
   const positionRef = useRef({ x, y });
   const scaleRef = useRef(scale);
+  // Keep refs in sync with prop changes (fixes items disappearing after layout switch or undo)
+  useEffect(() => { positionRef.current = { x, y }; }, [x, y]);
+  useEffect(() => { scaleRef.current = scale; }, [scale]);
   const handlePointerDown = (e) => {
     e.stopPropagation(); onSelect(id);
     const startX = e.clientX, startY = e.clientY;
@@ -25,14 +28,22 @@ const DraggableItem = ({ id, x, y, scale = 1, baseZIndex = 20, isSelected, onSel
       positionRef.current = { x: startPosX + (moveEvent.clientX - startX), y: startPosY + (moveEvent.clientY - startY) };
       onMove(id, positionRef.current.x, positionRef.current.y);
     };
-    const handlePointerUp = () => { document.removeEventListener('pointermove', handlePointerMove); document.removeEventListener('pointerup', handlePointerUp); };
+    const handlePointerUp = () => {
+      document.removeEventListener('pointermove', handlePointerMove);
+      document.removeEventListener('pointerup', handlePointerUp);
+      if (onDragEnd) onDragEnd();
+    };
     document.addEventListener('pointermove', handlePointerMove); document.addEventListener('pointerup', handlePointerUp);
   };
   const handleResizeDown = (e) => {
     e.stopPropagation(); onSelect(id);
     const startX = e.clientX, startScale = scaleRef.current;
     const handlePointerMove = (moveEvent) => { const newScale = Math.max(0.2, startScale + (moveEvent.clientX - startX) * 0.008); scaleRef.current = newScale; onResize(id, newScale); };
-    const handlePointerUp = () => { document.removeEventListener('pointermove', handlePointerMove); document.removeEventListener('pointerup', handlePointerUp); };
+    const handlePointerUp = () => {
+      document.removeEventListener('pointermove', handlePointerMove);
+      document.removeEventListener('pointerup', handlePointerUp);
+      if (onDragEnd) onDragEnd();
+    };
     document.addEventListener('pointermove', handlePointerMove); document.addEventListener('pointerup', handlePointerUp);
   };
   return (
@@ -91,6 +102,99 @@ export default function EmmaFlyerTemplate() {
   const [isExporting, setIsExporting] = useState(false);
   const [notification, setNotification] = useState(null);
   const [exportedImage, setExportedImage] = useState(null);
+
+  // --- UNDO / REDO HISTORY SYSTEM ---
+  const MAX_HISTORY = 40;
+  const getSnapshot = useCallback(() => ({
+    corePositions: JSON.parse(JSON.stringify(corePositions)),
+    elements: JSON.parse(JSON.stringify(elements)),
+    tagline, headline, headlineColor, highlightWord, subtext, features, ctaText, websiteUrl,
+    fontFamily, headlineSize, subtextSize, urlSize,
+    tornColorTop, tornColorBottom, edgeStyle, theme, activeLayout,
+    bgTopX, bgTopY, bgTopZoom, bgBottomX, bgBottomY, bgBottomZoom,
+  }), [corePositions, elements, tagline, headline, headlineColor, highlightWord, subtext, features, ctaText, websiteUrl, fontFamily, headlineSize, subtextSize, urlSize, tornColorTop, tornColorBottom, edgeStyle, theme, activeLayout, bgTopX, bgTopY, bgTopZoom, bgBottomX, bgBottomY, bgBottomZoom]);
+
+  const historyRef = useRef([]);
+  const historyIndexRef = useRef(-1);
+  const isRestoringRef = useRef(false);
+
+  // Push a snapshot to history
+  const pushHistory = useCallback(() => {
+    if (isRestoringRef.current) return;
+    const snap = getSnapshot();
+    const newHistory = historyRef.current.slice(0, historyIndexRef.current + 1);
+    newHistory.push(snap);
+    if (newHistory.length > MAX_HISTORY) newHistory.shift();
+    historyRef.current = newHistory;
+    historyIndexRef.current = newHistory.length - 1;
+  }, [getSnapshot]);
+
+  // Initialize history with first snapshot
+  const historyInitialized = useRef(false);
+  useEffect(() => {
+    if (!historyInitialized.current) {
+      historyRef.current = [getSnapshot()];
+      historyIndexRef.current = 0;
+      historyInitialized.current = true;
+    }
+  }, []);
+
+  // Auto-push history when meaningful state changes (debounced for text inputs)
+  const historyTimerRef = useRef(null);
+  useEffect(() => {
+    if (isRestoringRef.current) return;
+    if (!historyInitialized.current) return;
+    if (historyTimerRef.current) clearTimeout(historyTimerRef.current);
+    historyTimerRef.current = setTimeout(() => { pushHistory(); }, 600);
+    return () => { if (historyTimerRef.current) clearTimeout(historyTimerRef.current); };
+  }, [tagline, headline, headlineColor, highlightWord, subtext, features, ctaText, websiteUrl, fontFamily, headlineSize, subtextSize, urlSize, tornColorTop, tornColorBottom, edgeStyle, theme, activeLayout, bgTopX, bgTopY, bgTopZoom, bgBottomX, bgBottomY, bgBottomZoom]);
+
+  const restoreSnapshot = useCallback((snap) => {
+    isRestoringRef.current = true;
+    setCorePositions(snap.corePositions);
+    setElements(snap.elements);
+    setTagline(snap.tagline); setHeadline(snap.headline); setHeadlineColor(snap.headlineColor);
+    setHighlightWord(snap.highlightWord); setSubtext(snap.subtext); setFeatures(snap.features);
+    setCtaText(snap.ctaText); setWebsiteUrl(snap.websiteUrl); setFontFamily(snap.fontFamily);
+    setHeadlineSize(snap.headlineSize); setSubtextSize(snap.subtextSize); setUrlSize(snap.urlSize);
+    setTornColorTop(snap.tornColorTop); setTornColorBottom(snap.tornColorBottom);
+    setEdgeStyle(snap.edgeStyle); setTheme(snap.theme); setActiveLayout(snap.activeLayout);
+    setBgTopX(snap.bgTopX); setBgTopY(snap.bgTopY); setBgTopZoom(snap.bgTopZoom);
+    setBgBottomX(snap.bgBottomX); setBgBottomY(snap.bgBottomY); setBgBottomZoom(snap.bgBottomZoom);
+    setSelectedElementId(null);
+    // Allow state to settle before re-enabling history tracking
+    setTimeout(() => { isRestoringRef.current = false; }, 100);
+  }, []);
+
+  const canUndo = historyIndexRef.current > 0;
+  const canRedo = historyIndexRef.current < historyRef.current.length - 1;
+
+  const handleUndo = useCallback(() => {
+    if (historyIndexRef.current <= 0) return;
+    historyIndexRef.current -= 1;
+    restoreSnapshot(historyRef.current[historyIndexRef.current]);
+    setNotification({ type: 'info', message: 'Undo applied' });
+  }, [restoreSnapshot]);
+
+  const handleRedo = useCallback(() => {
+    if (historyIndexRef.current >= historyRef.current.length - 1) return;
+    historyIndexRef.current += 1;
+    restoreSnapshot(historyRef.current[historyIndexRef.current]);
+    setNotification({ type: 'info', message: 'Redo applied' });
+  }, [restoreSnapshot]);
+
+  // Keyboard shortcuts for undo/redo
+  useEffect(() => {
+    const handler = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'z' && !e.shiftKey) { e.preventDefault(); handleUndo(); }
+      if ((e.metaKey || e.ctrlKey) && (e.key === 'y' || (e.key === 'z' && e.shiftKey))) { e.preventDefault(); handleRedo(); }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [handleUndo, handleRedo]);
+
+  // Drag end handler — push history after drag/resize completes
+  const handleDragEnd = useCallback(() => { pushHistory(); }, [pushHistory]);
 
   // Background image positioning & zoom
   const [bgTopX, setBgTopX] = useState(50);
@@ -322,7 +426,13 @@ export default function EmmaFlyerTemplate() {
       <div className="w-full lg:w-[420px] bg-white border-r border-neutral-200 flex flex-col shadow-xl z-10 h-screen">
         <div className="p-6 pb-0">
           <h2 className="text-2xl font-bold text-slate-900 flex items-center gap-2"><Settings className="w-6 h-6 text-[#F06522]" /> Flyer Studio</h2>
-          <p className="text-sm text-slate-500 mt-1 mb-4 flex items-center gap-1"><MousePointer2 className="w-3.5 h-3.5" /> Click any element to edit & resize.</p>
+          <div className="flex items-center justify-between mt-1 mb-4">
+            <p className="text-sm text-slate-500 flex items-center gap-1"><MousePointer2 className="w-3.5 h-3.5" /> Click any element to edit & resize.</p>
+            <div className="flex items-center gap-1">
+              <button onClick={handleUndo} disabled={!canUndo} title="Undo (Ctrl+Z)" className={`p-1.5 rounded-lg transition-all ${canUndo ? 'text-slate-600 hover:bg-[#F06522]/10 hover:text-[#F06522] active:scale-90' : 'text-slate-300 cursor-not-allowed'}`}><Undo2 className="w-4 h-4" /></button>
+              <button onClick={handleRedo} disabled={!canRedo} title="Redo (Ctrl+Y)" className={`p-1.5 rounded-lg transition-all ${canRedo ? 'text-slate-600 hover:bg-[#F06522]/10 hover:text-[#F06522] active:scale-90' : 'text-slate-300 cursor-not-allowed'}`}><Redo2 className="w-4 h-4" /></button>
+            </div>
+          </div>
           <div className="flex gap-1.5 mb-4">
             <button onClick={() => handleLayoutSwitch('v1')} className={`flex-1 py-2 px-1 rounded-xl text-[10px] font-bold border transition-all flex flex-col items-center justify-center gap-0.5 ${activeLayout==='v1'?'bg-[#F06522]/10 border-[#F06522] text-[#F06522]':'bg-white border-slate-200 text-slate-500 hover:border-slate-300'}`}><span>T1</span><span className="text-[8px] font-normal opacity-70 uppercase">Glow</span></button>
             <button onClick={() => handleLayoutSwitch('v2')} className={`flex-1 py-2 px-1 rounded-xl text-[10px] font-bold border transition-all flex flex-col items-center justify-center gap-0.5 ${activeLayout==='v2'?'bg-[#F06522]/10 border-[#F06522] text-[#F06522]':'bg-white border-slate-200 text-slate-500 hover:border-slate-300'}`}><span>T2</span><span className="text-[8px] font-normal opacity-70 uppercase">Split</span></button>
@@ -530,12 +640,20 @@ export default function EmmaFlyerTemplate() {
 
           {/* FREE-DRAG EXTRAS */}
           {elements.map(el => (
-            <DraggableItem key={el.id} id={el.id} x={el.x} y={el.y} scale={el.scale} baseZIndex={20} isSelected={selectedElementId===el.id} onSelect={setSelectedElementId} onMove={updateElementPosition} onResize={updateElementScale}>
+            <DraggableItem key={el.id} id={el.id} x={el.x} y={el.y} scale={el.scale} baseZIndex={20} isSelected={selectedElementId===el.id} onSelect={setSelectedElementId} onMove={updateElementPosition} onResize={updateElementScale} onDragEnd={handleDragEnd}>
               <div className="pointer-events-none">
                 {el.type==='image' && (<div className="relative">{el.imageUrl ? <img src={el.imageUrl} alt="Custom Layer" className="max-w-[400px] h-auto drop-shadow-2xl"/> : <div className="w-[150px] h-[150px] bg-slate-200/80 backdrop-blur rounded-xl border-2 border-dashed border-slate-400 flex items-center justify-center text-slate-500 font-bold text-sm text-center p-4">Upload Image</div>}</div>)}
                 {el.type==='badge'&&el.styleType===1 && <div className="bg-gradient-to-r from-[#F06522] to-orange-500 text-white px-8 py-3 rounded-full font-extrabold text-lg shadow-xl shadow-[#F06522]/30 whitespace-nowrap pointer-events-none">{el.content}</div>}
-                {el.type==='badge'&&el.styleType===2 && <div className="bg-white/10 backdrop-blur-md border border-white/20 text-white px-8 py-3 rounded-2xl font-bold text-lg shadow-[0_8px_32px_rgba(0,0,0,0.15)] whitespace-nowrap flex items-center gap-2 pointer-events-none"><Sparkles className="w-5 h-5 text-[#F06522]"/>{el.content}</div>}
-                {el.type==='badge'&&el.styleType===3 && <div className="bg-[#1C1A17] border-l-4 border-[#F06522] text-white pl-4 pr-8 py-3 shadow-2xl whitespace-nowrap flex flex-col pointer-events-none"><span className="text-[9px] text-[#F06522] font-bold uppercase tracking-widest mb-0.5">Special Offer</span><span className="font-black text-xl tracking-tight">{el.content}</span></div>}
+                {el.type==='badge'&&el.styleType===2 && (
+                  theme === 'dark'
+                    ? <div className="bg-white/10 backdrop-blur-md border border-white/20 text-white px-8 py-3 rounded-2xl font-bold text-lg shadow-[0_8px_32px_rgba(0,0,0,0.15)] whitespace-nowrap flex items-center gap-2 pointer-events-none"><Sparkles className="w-5 h-5 text-[#F06522]"/>{el.content}</div>
+                    : <div className="bg-slate-900/8 backdrop-blur-md border border-slate-300/40 text-slate-800 px-8 py-3 rounded-2xl font-bold text-lg shadow-[0_8px_32px_rgba(0,0,0,0.06)] whitespace-nowrap flex items-center gap-2 pointer-events-none" style={{background:'rgba(255,255,255,0.55)'}}><Sparkles className="w-5 h-5 text-[#F06522]"/>{el.content}</div>
+                )}
+                {el.type==='badge'&&el.styleType===3 && (
+                  theme === 'dark'
+                    ? <div className="bg-[#1C1A17] border-l-4 border-[#F06522] text-white pl-4 pr-8 py-3 shadow-2xl whitespace-nowrap flex flex-col pointer-events-none"><span className="text-[9px] text-[#F06522] font-bold uppercase tracking-widest mb-0.5">Special Offer</span><span className="font-black text-xl tracking-tight">{el.content}</span></div>
+                    : <div className="bg-white border-l-4 border-[#F06522] text-slate-900 pl-4 pr-8 py-3 shadow-[0_4px_20px_rgba(0,0,0,0.08)] whitespace-nowrap flex flex-col pointer-events-none"><span className="text-[9px] text-[#F06522] font-bold uppercase tracking-widest mb-0.5">Special Offer</span><span className="font-black text-xl tracking-tight">{el.content}</span></div>
+                )}
                 {el.type==='service' && (
                   <div className={`${el.styleType===2?'bg-white border-[#F06522]/10 shadow-[0_15px_40px_-15px_rgba(0,0,0,0.1)]':'bg-[#1C1A17] border-white/5 shadow-2xl'} border rounded-[24px] p-6 w-[320px] flex flex-col relative pointer-events-none`}>
                     {el.pillText && <div className={`absolute -top-3 left-1/2 -translate-x-1/2 ${el.styleType===2?'bg-gradient-to-r from-orange-100 to-orange-50 text-[#F06522] border border-[#F06522]/20':'bg-gradient-to-r from-[#F06522] to-[#F97316] text-white'} text-[9px] font-bold tracking-widest uppercase px-4 py-1.5 rounded-sm shadow-md whitespace-nowrap`}>{el.pillText}</div>}
@@ -565,12 +683,12 @@ export default function EmmaFlyerTemplate() {
           )}
 
           {/* DRAGGABLE CORE CONTENT */}
-          <DraggableItem id="logo" x={corePositions.logo.x} y={corePositions.logo.y} scale={corePositions.logo.scale} baseZIndex={30} isSelected={selectedElementId==='logo'} onSelect={setSelectedElementId} onMove={updateCorePosition} onResize={updateCoreScale}>
+          <DraggableItem id="logo" x={corePositions.logo.x} y={corePositions.logo.y} scale={corePositions.logo.scale} baseZIndex={30} isSelected={selectedElementId==='logo'} onSelect={setSelectedElementId} onMove={updateCorePosition} onResize={updateCoreScale} onDragEnd={handleDragEnd}>
             {logoImage ? <img src={logoImage} alt="Brand Logo" className="h-10 w-auto object-contain pointer-events-none"/> : <div className="pointer-events-none"><EmmaLogo isDark={activeLayout==='v1'&&theme==='light'?false:true}/></div>}
           </DraggableItem>
 
           {tagline && (
-            <DraggableItem id="tagline" x={corePositions.tagline.x} y={corePositions.tagline.y} scale={corePositions.tagline.scale} baseZIndex={30} isSelected={selectedElementId==='tagline'} onSelect={setSelectedElementId} onMove={updateCorePosition} onResize={updateCoreScale}>
+            <DraggableItem id="tagline" x={corePositions.tagline.x} y={corePositions.tagline.y} scale={corePositions.tagline.scale} baseZIndex={30} isSelected={selectedElementId==='tagline'} onSelect={setSelectedElementId} onMove={updateCorePosition} onResize={updateCoreScale} onDragEnd={handleDragEnd}>
               {activeLayout==='v4' ? (
                 <div className={`font-bold leading-none ${theme==='dark'?'text-white':'text-slate-900'} text-center drop-shadow-md uppercase pointer-events-none`}>
                   {tagline.split(' ').map((t,i) => (<div key={i} className={i===0?"text-xl tracking-widest":"text-4xl font-black"}>{t}</div>))}
@@ -581,16 +699,16 @@ export default function EmmaFlyerTemplate() {
             </DraggableItem>
           )}
 
-          <DraggableItem id="headline" x={corePositions.headline.x} y={corePositions.headline.y} scale={corePositions.headline.scale} baseZIndex={30} isSelected={selectedElementId==='headline'} onSelect={setSelectedElementId} onMove={updateCorePosition} onResize={updateCoreScale}>
+          <DraggableItem id="headline" x={corePositions.headline.x} y={corePositions.headline.y} scale={corePositions.headline.scale} baseZIndex={30} isSelected={selectedElementId==='headline'} onSelect={setSelectedElementId} onMove={updateCorePosition} onResize={updateCoreScale} onDragEnd={handleDragEnd}>
             <div className={`pointer-events-none ${activeLayout==='v3'?'w-[450px]':''}`}>{renderHeadline()}</div>
           </DraggableItem>
 
-          <DraggableItem id="subtext" x={corePositions.subtext.x} y={corePositions.subtext.y} scale={corePositions.subtext.scale} baseZIndex={30} isSelected={selectedElementId==='subtext'} onSelect={setSelectedElementId} onMove={updateCorePosition} onResize={updateCoreScale}>
-            <p className={`pointer-events-none ${activeLayout==='v4'?`text-center uppercase text-[10px] tracking-widest max-w-[500px] ${theme==='dark'?'text-neutral-400':'text-slate-600'}`:(activeLayout==='v3'?'text-white/90 text-center max-w-[540px]':`max-w-md ${activeLayout==='v2'||theme==='dark'?'text-neutral-300':'text-neutral-600'}`)}`} style={{fontSize:`${subtextSize}px`,lineHeight:1.6}}>{subtext}</p>
+          <DraggableItem id="subtext" x={corePositions.subtext.x} y={corePositions.subtext.y} scale={corePositions.subtext.scale} baseZIndex={30} isSelected={selectedElementId==='subtext'} onSelect={setSelectedElementId} onMove={updateCorePosition} onResize={updateCoreScale} onDragEnd={handleDragEnd}>
+            <p className={`pointer-events-none whitespace-pre-line ${activeLayout==='v4'?`text-center uppercase text-[10px] tracking-widest max-w-[500px] ${theme==='dark'?'text-neutral-400':'text-slate-600'}`:(activeLayout==='v3'?'text-white/90 text-center max-w-[540px]':`max-w-md ${activeLayout==='v2'||theme==='dark'?'text-neutral-300':'text-neutral-600'}`)}`} style={{fontSize:`${subtextSize}px`,lineHeight:1.6}}>{subtext}</p>
           </DraggableItem>
 
           {featureList.length > 0 && activeLayout!=='v4' && (
-            <DraggableItem id="features" x={corePositions.features.x} y={corePositions.features.y} scale={corePositions.features.scale} baseZIndex={30} isSelected={selectedElementId==='features'} onSelect={setSelectedElementId} onMove={updateCorePosition} onResize={updateCoreScale}>
+            <DraggableItem id="features" x={corePositions.features.x} y={corePositions.features.y} scale={corePositions.features.scale} baseZIndex={30} isSelected={selectedElementId==='features'} onSelect={setSelectedElementId} onMove={updateCorePosition} onResize={updateCoreScale} onDragEnd={handleDragEnd}>
               <div className={`flex ${activeLayout==='v2'?'flex-col gap-4':'flex-wrap gap-4'} ${activeLayout==='v3'?'justify-center max-w-[480px]':'max-w-xl'} pointer-events-none`}>
                 {featureList.map((feature,idx) => (
                   <div key={idx} className={`flex items-center gap-3 text-sm font-semibold ${activeLayout==='v3'?'text-white/90':(activeLayout==='v2'||theme==='dark'?'text-white/90':'text-slate-800')}`}>
@@ -602,14 +720,14 @@ export default function EmmaFlyerTemplate() {
             </DraggableItem>
           )}
 
-          <DraggableItem id="cta" x={corePositions.cta.x} y={corePositions.cta.y} scale={corePositions.cta.scale} baseZIndex={30} isSelected={selectedElementId==='cta'} onSelect={setSelectedElementId} onMove={updateCorePosition} onResize={updateCoreScale}>
+          <DraggableItem id="cta" x={corePositions.cta.x} y={corePositions.cta.y} scale={corePositions.cta.scale} baseZIndex={30} isSelected={selectedElementId==='cta'} onSelect={setSelectedElementId} onMove={updateCorePosition} onResize={updateCoreScale} onDragEnd={handleDragEnd}>
             <div className={`flex items-center gap-2 pointer-events-none ${activeLayout==='v4'?'px-12 py-3 bg-slate-900 text-white font-bold tracking-widest uppercase text-lg border-y-2 border-[#F06522] shadow-2xl':`px-8 py-4 rounded-xl font-bold text-lg shadow-xl ${activeLayout==='v2'?'bg-[#0f172a] text-white border border-[#F06522]/20 shadow-black/30':(activeLayout==='v3'?'bg-white text-[#F06522] shadow-black/30':'bg-gradient-to-r from-[#F06522] to-orange-600 text-white shadow-[#F06522]/20')}`}`}>
               {ctaText}
               {activeLayout!=='v4' && <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 8l4 4m0 0l-4 4m4-4H3"></path></svg>}
             </div>
           </DraggableItem>
 
-          <DraggableItem id="website" x={corePositions.website.x} y={corePositions.website.y} scale={corePositions.website.scale} baseZIndex={30} isSelected={selectedElementId==='website'} onSelect={setSelectedElementId} onMove={updateCorePosition} onResize={updateCoreScale}>
+          <DraggableItem id="website" x={corePositions.website.x} y={corePositions.website.y} scale={corePositions.website.scale} baseZIndex={30} isSelected={selectedElementId==='website'} onSelect={setSelectedElementId} onMove={updateCorePosition} onResize={updateCoreScale} onDragEnd={handleDragEnd}>
             <div className={`flex items-center gap-3 px-6 py-3 rounded-full backdrop-blur-xl transition-all border pointer-events-none ${activeLayout==='v3'?'bg-black/30 border-white/10 text-white shadow-xl':((activeLayout==='v2'&&theme==='light')||(activeLayout==='v1'&&theme==='light')||(activeLayout==='v4'&&theme==='light')?'bg-white/90 border-[#F06522]/20 text-slate-800 shadow-[0_10px_30px_rgba(240,101,34,0.15)]':'bg-[#1C1A17]/80 border-[#F06522]/30 text-white shadow-[0_0_25px_rgba(240,101,34,0.2)]')}`}>
               <div className={`p-1.5 rounded-full ${activeLayout==='v3'?'bg-white/10 text-white':'bg-[#F06522]/10 text-[#F06522]'}`}><Globe className="w-4 h-4"/></div>
               <span className="font-bold tracking-wider" style={{fontSize:`${urlSize}px`}}>{websiteUrl}</span>
@@ -618,13 +736,13 @@ export default function EmmaFlyerTemplate() {
 
         </div>
 
-        <div className="absolute bottom-4 right-4 flex flex-col items-end gap-3 z-50">
-          <div className="bg-white/90 backdrop-blur-md text-slate-800 px-4 py-2 rounded-xl text-xs font-bold shadow-lg flex items-center gap-2 pointer-events-none border border-slate-200">
-            <MousePointer2 className="w-4 h-4 text-[#F06522]"/> Click elements to move & resize
-          </div>
-          <button onClick={handleExport} disabled={isExporting} className="bg-gradient-to-r from-slate-900 to-black hover:from-black hover:to-slate-900 text-white px-6 py-3.5 rounded-xl text-sm font-bold shadow-2xl flex items-center gap-3 transition-all transform hover:scale-105 active:scale-95 disabled:opacity-50 disabled:hover:scale-100 border border-white/10 cursor-pointer">
-            {isExporting ? <Loader2 className="w-5 h-5 text-[#F06522] animate-spin"/> : <Download className="w-5 h-5 text-[#F06522]"/>}
-            {isExporting ? 'Generating High-Res...' : 'Export High-Res Image'}
+        {/* UNDO / REDO FLOATING CONTROLS */}
+        <div className="absolute bottom-4 right-4 flex items-center gap-2 z-50">
+          <button onClick={handleUndo} disabled={!canUndo} title="Undo (Ctrl+Z)" className={`p-3 rounded-xl shadow-lg backdrop-blur-md border transition-all transform active:scale-90 ${canUndo ? 'bg-white/90 border-slate-200 text-slate-700 hover:bg-white hover:shadow-xl hover:text-[#F06522] cursor-pointer' : 'bg-white/50 border-slate-100 text-slate-300 cursor-not-allowed'}`}>
+            <Undo2 className="w-5 h-5" />
+          </button>
+          <button onClick={handleRedo} disabled={!canRedo} title="Redo (Ctrl+Y)" className={`p-3 rounded-xl shadow-lg backdrop-blur-md border transition-all transform active:scale-90 ${canRedo ? 'bg-white/90 border-slate-200 text-slate-700 hover:bg-white hover:shadow-xl hover:text-[#F06522] cursor-pointer' : 'bg-white/50 border-slate-100 text-slate-300 cursor-not-allowed'}`}>
+            <Redo2 className="w-5 h-5" />
           </button>
         </div>
 
